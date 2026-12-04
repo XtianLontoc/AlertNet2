@@ -172,6 +172,17 @@ class DeviceControl(BaseModel):
     target_angle: float = 0
 
 
+class ReadingCheck(BaseModel):
+
+    temperature: float | None = Field(default=None, ge=-50, le=250)
+
+    gas_level: float | None = Field(default=None, ge=0, le=100000)
+
+    flame_detected: bool = False
+
+    hazard_detected: bool = False
+
+
 DEFAULT_LIMITS = {
     "temperature_c": TEMPERATURE_THRESHOLD_C,
     "gas": GAS_THRESHOLD
@@ -227,6 +238,31 @@ def calculate_system_status(
     return "normal"
 
 
+def hazard_reasons(
+    temperature: float | None,
+    gas_level: float | None,
+    flame_detected: bool,
+    hazard_detected: bool,
+) -> list[str]:
+
+    limits = get_limits()
+    reasons = []
+
+    if flame_detected:
+        reasons.append("flame")
+
+    if temperature is not None and temperature >= limits["temperature_c"]:
+        reasons.append("temperature")
+
+    if gas_level is not None and gas_level >= limits["gas"]:
+        reasons.append("gas")
+
+    if hazard_detected:
+        reasons.append("device_flag")
+
+    return reasons
+
+
 # ============================================================
 # BASIC SERVER TEST
 # ============================================================
@@ -239,6 +275,37 @@ def server_status():
         "status": "online",
         "thresholds": get_limits(),
         "auth_required": bool(API_KEY)
+    }
+
+
+# ============================================================
+# SERVER-SIDE HAZARD DECISION (used by the ESP32 / simulator)
+# ============================================================
+
+@app.post("/api/check")
+def check_reading(check: ReadingCheck):
+    """Return the hazard verdict using the limits stored on the server.
+
+    The device never needs its own copy of the thresholds: it sends its
+    latest reading here and the server answers with the decision that
+    matches the dashboard and the rest of the API.
+    """
+    status = calculate_system_status(
+        check.temperature,
+        check.gas_level,
+        check.flame_detected,
+        check.hazard_detected,
+    )
+    return {
+        "hazard": status == "abnormal",
+        "status": status,
+        "limits": get_limits(),
+        "reasons": hazard_reasons(
+            check.temperature,
+            check.gas_level,
+            check.flame_detected,
+            check.hazard_detected,
+        ),
     }
 
 
